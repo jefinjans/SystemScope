@@ -1,0 +1,35 @@
+name: Publish tested Windows package
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Windows CI run on main
+        required: true
+      tag:
+        description: Release tag (vX.Y.Z)
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Verify run, checksum and publish at the tested commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          run=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")
+          jq -e '.conclusion == "success" and .head_branch == "main" and .event == "push" and .path == ".github/workflows/windows.yml"' <<< "$run"
+          commit=$(jq -r '.head_sha' <<< "$run")
+          gh run download "$RUN_ID" -n SystemScope-windows-x64
+          archive=SystemScope-windows-x64.zip
+          actual=$(sha256sum "$archive")
+          [[ "$(tr -d '\r' < "$archive.sha256")" == "$actual" ]]
+          gh release create "$TAG" "$archive" "$archive.sha256" --target "$commit" --title "SystemScope $TAG" --notes "Portable Windows x64 dashboard and CLI. Extract the entire ZIP before launching SystemScope.exe. Tested in https://github.com/$GH_REPO/actions/runs/$RUN_ID."
