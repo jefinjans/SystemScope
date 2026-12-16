@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("package", type=Path, help="Release ZIP or built application folder")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--expect-gpu", action="store_true", help="Require a GPU reading on a supported host")
     args = parser.parse_args()
     folder = args.package.resolve()
     with tempfile.TemporaryDirectory(prefix="systemscope-test-") as tmp:
@@ -59,6 +60,10 @@ def main():
             assert gui.wait(timeout=20) == 0
             with closing(sqlite3.connect(db)) as conn:
                 assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                if args.expect_gpu:
+                    gpu = conn.execute("SELECT min(gpu), max(gpu) FROM samples").fetchone()
+                    assert gpu[0] is not None and 0 <= gpu[0] <= gpu[1] <= 100, gpu
+                    print(f"PASS: recorded GPU utilization ranged from {gpu[0]:.1f}% to {gpu[1]:.1f}%.")
             print(f"PASS: both CLI views, desktop, history window, {count} live samples, clean exit and database integrity.")
         finally:
             if gui.poll() is None:

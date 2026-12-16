@@ -35,8 +35,15 @@ def test_live_dashboard(tmp_path, monkeypatch):
     window.show()
     try:
         spin_until(lambda: len(window.history) >= 2)
-        assert all(label.text() != "—" for label in window.values)
+        assert all(window.values[i].text() != "Unavailable" for i in (0, 1, 3, 4))
         assert all(len(curve.getData()[0]) >= 2 for curve in window.curves)
+        window.freeze.click()
+        frozen_rows = window.shown_rows
+        samples = len(window.history)
+        spin_until(lambda: len(window.history) > samples)
+        assert window.shown_rows is frozen_rows
+        window.freeze.click()
+        assert window.shown_rows is window.rows
         assert window.history.maxlen == 120
         window.search.setText(str(os.getpid()))
         assert window.model.rowCount() == 1

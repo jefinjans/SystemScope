@@ -12,6 +12,7 @@ METRICS = {
     "cpu": "CPU (%)", "memory": "Memory (%)", "upload": "Upload (B/s)",
     "download": "Download (B/s)", "disk_read": "Disk read (B/s)",
     "disk_write": "Disk write (B/s)", "free": "System volume free (%)",
+    "gpu": "GPU (%)",
 }
 
 
@@ -56,6 +57,7 @@ def extract(sample):
     disk = sample["disk"]
     return {**{key: sample[key] for key in ("cpu", "upload", "download", "disk_read", "disk_write")},
             "memory": getattr(sample["memory"], "percent", None),
+            "gpu": sample.get("gpu"),
             "free": 100 * disk.free / disk.total if disk and disk.total else None}
 
 
@@ -80,6 +82,11 @@ class Store:
                     sample_id INTEGER REFERENCES samples(id) ON DELETE CASCADE, message TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS event_sample ON events(sample_id);
             """)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                columns = {row[1] for row in db.execute("PRAGMA table_info(samples)")}
+                if "gpu" not in columns:
+                    db.execute("ALTER TABLE samples ADD COLUMN gpu REAL")
 
     def open_writer(self):
         db = sqlite3.connect(self.path)
@@ -88,9 +95,10 @@ class Store:
 
     def record(self, stamp, values, events, connection=None):
         with (nullcontext(connection) if connection is not None else closing(self.open_writer())) as db, db:
-            row = db.execute("""INSERT INTO samples(stamp,cpu,memory,upload,download,disk_read,disk_write,free)
-                                VALUES(:stamp,:cpu,:memory,:upload,:download,:disk_read,:disk_write,:free)""",
-                             dict(values, stamp=stamp)).lastrowid
+            columns = ("stamp", *METRICS)
+            placeholders = ",".join("?" for _ in columns)
+            row = db.execute(f"INSERT INTO samples({','.join(columns)}) VALUES({placeholders})",
+                             (stamp, *(values.get(key) for key in METRICS))).lastrowid
             db.executemany("INSERT INTO events VALUES (?,?)", [(row, event) for event in events])
             db.execute("DELETE FROM samples WHERE stamp < ?", (stamp - self.days * 86400,))
             db.execute("DELETE FROM samples WHERE id <= ?", (row - self.limit,))

@@ -32,7 +32,7 @@ def test_retention_events_nulls_and_reopen(tmp_path):
     assert points == [(2, 2), (3, 3)]
     assert events == [(3, "3"), (2, "2")]
     store.record(100000, values, [])
-    assert store.summary(0, 4, "cpu") == ((0,)+(None,)*14, [], [])
+    assert store.summary(0, 4, "cpu") == ((0,)+(None,)*(2 * len(METRICS)), [], [])
     assert store.summary(99999, 100001, "cpu")[1] == [(100000, None)]
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM events").fetchone() == (0,)
@@ -49,3 +49,19 @@ def test_range_report(tmp_path):
     body = path.read_text(encoding="utf-8")
     assert "2 samples" in body and "2.50" in body and "3.00" in body
     assert body.count("&lt;condition&gt;") == 2
+
+
+def test_gpu_history_migrates_old_samples(tmp_path):
+    from contextlib import closing
+
+    path = tmp_path / "old.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, stamp REAL, cpu REAL, "
+                   "memory REAL, upload REAL, download REAL, disk_read REAL, disk_write REAL, free REAL)")
+        db.execute("INSERT INTO samples(stamp, cpu) VALUES (1, 30)")
+    store = Store(path)
+    store.initialize()
+    store.initialize()
+    store.record(2, {"gpu": 42}, [])
+    assert store.summary(0, 3, "gpu")[1] == [(1, None), (2, 42)]
+    assert store.summary(0, 3, "cpu")[1] == [(1, 30), (2, None)]

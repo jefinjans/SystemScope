@@ -16,6 +16,7 @@ import pyqtgraph as pg
 
 from app.monitoring.processes import ProcessCollector, select_rows
 from app.monitoring.system import Collector
+from app.monitoring.gpu import GpuMonitor
 from app.analytics_view import Analytics
 from app.history import Store, Rules, extract
 
@@ -36,15 +37,18 @@ class Sampler(QThread):
 
     def run(self):
         writer = None
+        gpu = None
         try:
             rules = Rules()
             system = Collector()
+            gpu = GpuMonitor()
             processes = ProcessCollector()
             processes.sample()
             while not self.stopping.wait(self.interval):
                 if not self.consumed.is_set():
                     continue
                 metrics = system.sample()
+                metrics["gpu"], metrics["vram"] = gpu.sample()
                 timestamp = time.monotonic()
                 stamp = time.time()
                 rows = processes.sample()
@@ -67,6 +71,8 @@ class Sampler(QThread):
         except Exception as exc:
             self.failed.emit(f"Sampling stopped • {exc}")
         finally:
+            if gpu is not None:
+                gpu.close()
             if writer is not None:
                 writer.close()
 
@@ -115,7 +121,7 @@ class Dashboard(QMainWindow):
     def __init__(self, interval=2, store=None):
         super().__init__()
         self.setWindowTitle("SystemScope")
-        self.resize(1000, 760)
+        self.resize(1120, 810)
         panel = QWidget()
         self.setCentralWidget(panel)
         layout = QVBoxLayout(panel)
@@ -132,26 +138,33 @@ class Dashboard(QMainWindow):
         self.alert = QLabel()
         self.alert.setStyleSheet("color: #ffd787")
         header.addWidget(self.alert)
-        self.status = QLabel("Collecting baseline…")
+        self.status = QLabel("Collecting baseline…", objectName="status")
         header.addWidget(self.status)
         layout.addLayout(header)
         grid = QGridLayout()
         layout.addLayout(grid)
         self.values = []
-        for i, label in enumerate(("CPU  /  %", "Memory  /  %", "Disk read  /  MiB/s", "Download  /  MiB/s")):
+        self.details = []
+        for i, label in enumerate(("CPU", "Memory", "GPU", "Disk read", "Download")):
             card = QFrame(objectName="card")
             box = QVBoxLayout(card)
             box.addWidget(QLabel(label))
             value = QLabel("—", objectName="metric")
             box.addWidget(value)
             self.values.append(value)
+            detail = QLabel("Waiting for sample", objectName="detail")
+            box.addWidget(detail)
+            self.details.append(detail)
+            grid.setColumnStretch(i, 1)
             grid.addWidget(card, 0, i)
+        self.details[2].setToolTip("GPU load is the busiest engine across adapters. Dedicated memory is summed across adapters.")
         self.history = deque(maxlen=120)
         self.started = time.monotonic()
         charts = QHBoxLayout()
         layout.addLayout(charts, 2)
         self.curves = []
-        for title, color in (("CPU utilization", "#34d3bc"), ("Memory utilization", "#8db3ff")):
+        for title, color in (("CPU utilization", "#39dfbc"), ("Memory utilization", "#8db3ff"),
+                             ("GPU utilization", "#d2a6ff")):
             plot = pg.PlotWidget(background="#142235", title=title)
             plot.setLabel("left", "%")
             plot.setLabel("bottom", "Elapsed seconds")
@@ -168,27 +181,40 @@ class Dashboard(QMainWindow):
         controls.addStretch()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search by name or PID")
+        self.search.setClearButtonEnabled(True)
         controls.addWidget(self.search)
         controls.addWidget(QLabel("Sort by"))
         self.sort = QComboBox()
         for title, key in (("CPU", "cpu"), ("Memory", "memory"), ("Name", "name"), ("PID", "pid")):
             self.sort.addItem(title, key)
         controls.addWidget(self.sort)
+        self.freeze = QPushButton("Freeze list")
+        self.freeze.setCheckable(True)
+        self.freeze.setToolTip("Pause process rows while charts and recording continue")
+        self.freeze.toggled.connect(self.toggle_processes)
+        controls.addWidget(self.freeze)
         self.rows = []
+        self.shown_rows = self.rows
         self.model = ProcessModel()
         self.table = QTableView()
         self.table.setModel(self.model)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
         layout.addWidget(self.table, 3)
         self.setStyleSheet("""
             QWidget { background: #101c2b; color: #dfebf7; font: 10pt 'Segoe UI'; }
             QLabel#title { font: bold 22pt 'Segoe UI'; }
-            QFrame#card, QFrame#card QLabel { background: #1e3248; border-radius: 6px; }
-            QLabel#metric { color: #83edd9; font: bold 20pt 'Segoe UI'; }
-            QLineEdit, QComboBox, QHeaderView::section { background: #233950; padding: 5px; }
-            QTableView { gridline-color: #25394e; selection-background-color: #375776; }
+            QFrame#card, QFrame#card QLabel { background: #1e3248; border-radius: 9px; }
+            QLabel#metric { color: #e8f8ff; font: bold 21pt 'Segoe UI'; }
+            QLabel#detail, QLabel#status { color: #afc5dc; font-size: 9pt; }
+            QPushButton, QLineEdit, QComboBox { background: #233950; border: 1px solid #47637c;
+                                                border-radius: 6px; padding: 7px 10px; }
+            QPushButton:hover, QPushButton:checked { background: #375776; }
+            QHeaderView::section { background: #233950; padding: 6px; border: 0; }
+            QTableView { alternate-background-color: #152638; selection-background-color: #375776; }
         """)
         self.search.textChanged.connect(self.refresh_rows)
         self.sort.currentIndexChanged.connect(self.refresh_rows)
@@ -209,27 +235,44 @@ class Dashboard(QMainWindow):
     def set_thresholds(self, settings):
         self.worker.settings = settings
 
+    def toggle_processes(self, frozen):
+        self.freeze.setText("Resume list" if frozen else "Freeze list")
+        if not frozen:
+            self.shown_rows = self.rows
+        self.refresh_rows()
+
     @Slot()
     def refresh_rows(self):
-        matches = select_rows(self.rows, self.search.text(), self.sort.currentData())
+        matches = select_rows(self.shown_rows, self.search.text(), self.sort.currentData())
         self.model.replace(matches)
-        self.count.setText(f"Processes  ·  {len(matches)} / {len(self.rows)}")
+        self.count.setText(f"Processes  ·  {len(matches)} / {len(self.shown_rows)}")
 
     @Slot(object, object, float)
     def update_sample(self, sample, rows, timestamp):
         cpu = sample["cpu"]
         memory = getattr(sample["memory"], "percent", None)
-        values = (format_number(cpu), format_number(memory),
-                  format_number(sample["disk_read"], 2**20), format_number(sample["download"], 2**20))
-        for label, value in zip(self.values, values):
-            label.setText(value)
-        self.history.append((timestamp - self.started, cpu, memory))
+        gpu = sample.get("gpu")
+        values = (cpu, memory, gpu, sample["disk_read"], sample["download"])
+        for i, (label, value) in enumerate(zip(self.values, values)):
+            label.setText("Unavailable" if value is None else
+                          f"{format_number(value)}%" if i < 3 else f"{format_number(value, 2**20)} MiB/s")
+        mem = getattr(sample["memory"], "available", None)
+        details = (f"{len(sample['cores'] or [])} logical processors",
+                   f"{format_number(mem, 2**30)} GiB available",
+                   f"{format_number(sample.get('vram'), 2**30)} GiB dedicated in use",
+                   f"Write {format_number(sample['disk_write'], 2**20)} MiB/s",
+                   f"Upload {format_number(sample['upload'], 2**20)} MiB/s")
+        for label, detail in zip(self.details, details):
+            label.setText(detail)
+        self.history.append((timestamp - self.started, cpu, memory, gpu))
         for i, curve in enumerate(self.curves, 1):
             curve.setData([point[0] for point in self.history],
                           [math.nan if point[i] is None else point[i] for point in self.history],
                           connect="finite")
         self.rows = rows
-        self.refresh_rows()
+        if not self.freeze.isChecked():
+            self.shown_rows = rows
+            self.refresh_rows()
         self.status.setText(time.strftime("Updated %H:%M:%S"))
         self.worker.consumed.set()
 

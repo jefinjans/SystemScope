@@ -20,10 +20,10 @@ Omit `--count` to monitor continuously in the terminal. Press Ctrl+C to exit. To
 
 ## Read the dashboard
 
-- **Resource cards and charts** show CPU utilization, RAM utilization, disk reads and downloads. The curves keep the latest 120 samples. Each refresh follows a sampling interval and a complete scan.
-- **Processes** supports case-insensitive name search, exact PID lookup and sorting by CPU, working set, name or PID. A busy logical CPU counts as 100% in a process row. Working sets may include shared pages. A new process needs two samples for a CPU rate. Missing fields display as unavailable.
+- **Resource cards and charts** show CPU, RAM and GPU utilization alongside disk and network rates. The curves keep the latest 120 samples. The GPU card shows the busiest engine across adapters and sums dedicated graphics memory in use. Windows GPU counters depend on driver support. Missing counters display as unavailable.
+- **Processes** supports case-insensitive name search, exact PID lookup and sorting by CPU, working set, name or PID. **Freeze list** keeps process rows in place while monitoring and history continue. A busy logical CPU counts as 100% in a process row. Working sets may include shared pages. A new process needs two samples for a CPU rate.
 - **Terminal system view** adds per-logical-processor utilization, free and total space on mounted volumes, disk writes, upload speed and network byte totals. Rates use the change in cumulative counters divided by elapsed time.
-- **History and alerts** charts the last hour, day or week. Choose a metric and refresh to include newer readings. The seven metrics cover CPU, RAM, disk reads and writes, uploads, downloads and free space on the system volume. Chart timestamps use local time.
+- **History and alerts** charts the last hour, day or week. Choose a metric and refresh to include newer readings. Metrics cover CPU, RAM, GPU, disk reads and writes, uploads, downloads and free space on the system volume. Existing databases gain a GPU column when opened. Earlier samples have no GPU reading. Chart timestamps use local time.
 
 ![History window with a chart from the packaged app](docs/history.png)
 
